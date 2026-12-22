@@ -1,0 +1,46 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+          python-version: ${{ matrix.python }}
+      - run: uv run pytest
+      - run: uv run mypy src
+      - run: uv run pyright src
+      - run: uv run ruff check src python_tests
+      - run: uv run ruff format --check src python_tests
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - if: matrix.python == '3.10'
+        run: uv run --isolated --resolution lowest-direct pytest
+      - run: |
+          uv run --no-project --with dist/*.whl python - <<'PY'
+          from fastapi_poppy import Organization, PoppyConfig, install_poppy
+          from starlette.applications import Starlette
+          app = Starlette()
+          install_poppy(app, PoppyConfig(organization=Organization(name="Shop", domain="example.com")))
+          app.build_middleware_stack()
+          PY

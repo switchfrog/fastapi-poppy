@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastapi-poppy"
+version = "0.1.0"
+description = "Personal Agent Protocol discovery and OAuth protected resource metadata for FastAPI and Starlette"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Switchfrog" }]
+keywords = ["poppy", "personal-agent-protocol", "oauth", "asgi"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Web Environment",
+    "Framework :: AsyncIO",
+    "Framework :: FastAPI",
+    "Framework :: Pydantic :: 2",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+dependencies = ["pydantic>=2.6,<3", "starlette>=0.37.2"]
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.110.1"]
+
+[project.urls]
+Homepage = "https://github.com/switchfrog/fastapi-poppy"
+Documentation = "https://github.com/switchfrog/fastapi-poppy#readme"
+Changelog = "https://github.com/switchfrog/fastapi-poppy/releases"
+Source = "https://github.com/switchfrog/fastapi-poppy"
+Issues = "https://github.com/switchfrog/fastapi-poppy/issues"
+
+[dependency-groups]
+dev = ["fastapi>=0.110.1", "httpx>=0.27", "mypy>=1.15", "pyright>=1.1.400", "pytest>=8", "ruff>=0.14", "uvicorn>=0.30"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "python_tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["python_tests"]
+
+[tool.ruff]
+target-version = "py310"
+src = ["src"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.10"
+typeCheckingMode = "strict"
