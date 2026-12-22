@@ -1,84 +1,191 @@
 # fastapi-poppy
 
-Publish [Poppy 1.0](https://personalagentprotocol.org/docs/1.0/spec.md) discovery from FastAPI or Starlette.
+ASGI middleware and FastAPI router for [Personal Agent Protocol (Poppy 1.0)](https://personalagentprotocol.org/docs/1.0/spec.md) discovery in FastAPI and Starlette. Serves `/.well-known/poppy.json` and `/.well-known/oauth-protected-resource` for optional [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) OAuth metadata on Python 3.10+ with Pydantic v2.
+
+Serving a static `poppy.json` file breaks down as soon as staging or preview hosts answer with your production domain, or a catch-all SPA mount returns `200 text/html` on `/.well-known/oauth-protected-resource` where agents expect a JSON `404`. `fastapi-poppy` checks the incoming `Host` header per request and serves validated JSON for both routes.
+
+## Install
 
 ```sh
 pip install "fastapi-poppy[fastapi]" uvicorn
 ```
 
-Save as `main.py` (Python 3.10+, Pydantic 2). **Already serving OAuth metadata?** Set `manage_oauth_route=False` in `PoppyConfig` or the installer will shadow your existing route, even without an issuer.
+The core `fastapi-poppy` package only depends on Starlette and Pydantic v2, so pure Starlette projects can run `pip install fastapi-poppy` without the `[fastapi]` extra.
+
+## Quick start
 
 ```python
+# main.py
 from fastapi import FastAPI
 from fastapi_poppy import Organization, PoppyConfig, install_poppy
 
 app = FastAPI()
-config = PoppyConfig(organization=Organization(name="Shop", domain="example.com"))
+
+config = PoppyConfig(
+    organization=Organization(name="Shop", domain="example.com"),
+)
 install_poppy(app, config)
 ```
 
-Run `uvicorn main:app --host 127.0.0.1 --port 8000`. From a second terminal, set the Host header to match the configured domain (the local address alone returns 404):
+If your app already serves `/.well-known/oauth-protected-resource`, set `manage_oauth_route=False` on `PoppyConfig` so `install_poppy` only intercepts `/.well-known/poppy.json`.
+
+Start Uvicorn and pass a matching `Host` header to `curl`:
 
 ```sh
-curl -i -H 'Host: example.com' http://127.0.0.1:8000/.well-known/poppy.json
-# 200 JSON: signed-out browsing (web: {})
-curl -i -H 'Host: example.com' http://127.0.0.1:8000/.well-known/oauth-protected-resource
-# 404 JSON: no issuer
+uvicorn main:app --host 127.0.0.1 --port 8000
 ```
-
-Replace the example name and domain and deploy over **HTTPS**. Check the public origin with the [company validator](https://personalagentprotocol.org/kit/company). This package serves public metadata only. It doesn't detect agents, track visitors, implement sign-in or verify sessions.
-
-## Options
-
-`PoppyConfig` validates at construction. Use tuples in typed Python code for hosts, APIs and scope names. `PoppyConfig.model_validate(...)` also accepts settings dictionaries with lists. Unknown fields are rejected.
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `organization` | Required | `Organization(name=..., domain=..., logo_uri=...)`; HTTPS logo optional |
-| `hosts` | Organization domain only | Exact hostnames, with non-default ports; empty list denies all |
-| `enabled` | `True` | `False` returns non-cacheable 404s on managed routes |
-| `manage_oauth_route` | `True` | Set `False` if the app already owns OAuth metadata |
-| `protocol_version` | `"1.0"` | Only supported version |
-| `web` | `Web()` | Signed-out browsing; optional browser join, `unscoped` or `disabled` |
-| `apis` | Omitted | OpenAPI or MCP endpoints |
-| `oauth` | Omitted | Existing issuer and optional scopes |
-| `cache_control` | `"public, max-age=3600"` | Successful GET/HEAD responses only |
-
-## Hosts and deployment
-
-Preserve the original `Host` at your reverse proxy. `X-Forwarded-Host` is ignored. Hosts are case insensitive; omit `:443`, schemes, trailing dots, paths and wildcards. Only list domains you control. Each response names the matching host, including its non-default port. Without an issuer, different hosts mean different Companies.
-
-`install_poppy` reads overrides when Starlette builds its middleware stack (typically at startup). Direct construction of `PoppyMiddleware` or `poppy_router` reads them immediately. Restart workers after changing them. To replace the allowlist:
 
 ```sh
-export POPPY_HOSTS='["shop.example.com","shop.example.co.uk"]'
+curl -H 'Host: example.com' http://127.0.0.1:8000/.well-known/poppy.json
 ```
 
-To turn off discovery instead:
-
-```sh
-export POPPY_ENABLED=false
+```json
+{
+  "protocol_version": "1.0",
+  "organization": { "name": "Shop", "domain": "example.com" },
+  "web": {}
+}
 ```
 
-Only `true` or `false` (case insensitive) and a JSON array of valid hosts are accepted. A malformed override disables discovery and logs a startup warning naming the variable, never the value. An empty array intentionally denies all hosts.
+`web: {}` advertises signed-out web browsing. Without `oauth` configured, `GET /.well-known/oauth-protected-resource` returns HTTP `404` JSON (`{"detail": "Not Found"}`) with `Cache-Control: no-store`.
 
-Serve both paths at the public origin root. With a proxy prefix or Uvicorn `--root-path`, forward those paths to the app internally. Exclude them from SPA rewrites, locale redirects, auth challenges, static exports and shared cache overrides. Responses vary by Host. Key CDN caches by host **and port** plus path, respect `no-store`, and purge on changes or shutdown. A cached response can outlive a kill switch.
+If you want to open the endpoint directly in a browser during local dev, run `POPPY_HOSTS='["127.0.0.1:8000"]' uvicorn main:app --host 127.0.0.1 --port 8000`. Poppy requires a dotted domain or IPv4 address, so `localhost` is rejected.
 
-## Framework choices
+## Configuration
 
-`install_poppy` adds pure ASGI middleware, so GET and HEAD take precedence over a catch-all `StaticFiles(html=True)` mount even when it was registered first. Other paths, methods, WebSockets and lifespan events pass through. No OpenAPI operations are added.
-
-For Starlette alone, install `fastapi-poppy` without the extra. Use the same installer or replace the installation line with an ASGI wrapper (run `uvicorn main:asgi_app`):
+`PoppyConfig` and its nested types are frozen, strict Pydantic v2 models validated at construction. Use tuples for sequence fields in typed Python code, or load plain `dict`/`list` settings with `PoppyConfig.model_validate(raw_dict)`:
 
 ```python
-from fastapi_poppy import PoppyMiddleware
+from typing import Literal
 
-asgi_app = PoppyMiddleware(app, config=config)
+class Organization:
+    name: str
+    domain: str                      # e.g. "example.com" or "shop.example.com:8443" (omit :443)
+    logo_uri: str | None = None      # https:// URL
+
+class Web:
+    disabled: bool = False           # API-only; requires at least one entry in apis
+    unscoped: bool = False           # browser sign-in grants full account access
+    browser_session_endpoint: str | None = None  # https:// base URL without trailing slash, query, or fragment
+
+class API:
+    type: Literal["openapi", "mcp"]
+    url: str                         # https:// URL
+    description: str
+
+class ScopeHint:
+    changes: Literal["none", "reversible", "irreversible"]
+    personal_data: bool
+
+class OAuth:
+    issuer: str                      # https:// issuer identifier without query or fragment
+    disabled: bool = False
+    scopes_supported: tuple[str, ...] | None = None  # emitted in /.well-known/oauth-protected-resource
+    scopes: dict[str, str] | None = None             # emitted under auth.scopes in /.well-known/poppy.json
+    scope_hints: dict[str, ScopeHint] | None = None  # emitted under auth.scope_hints in /.well-known/poppy.json
+
+class PoppyConfig:
+    organization: Organization
+    hosts: tuple[str, ...] | None = None        # defaults to (organization.domain,); () denies all hosts
+    enabled: bool = True                        # False returns non-cacheable JSON 404s
+    manage_oauth_route: bool = True             # False leaves /.well-known/oauth-protected-resource to your app
+    cache_control: str = "public, max-age=3600" # sent on 200 GET/HEAD; 404s always send "no-store"
+    web: Web = Web()
+    apis: tuple[API, ...] | None = None
+    oauth: OAuth | None = None
 ```
 
-Order matters. In FastAPI/Starlette the last middleware added runs first. Add Poppy **after** `TrustedHostMiddleware` and blanket login/locale middleware if discovery should return its own JSON 404 instead of their 400 or redirect. Add CORS and security headers **after** Poppy to cover discovery too. Outer middleware and the HTTP server can reject requests before they reach the package.
+`fastapi-poppy` covers `web`, `apis`, and single-issuer `oauth` discovery at the origin root; it does not generate `agent`, `tasks`, `extensions`, `supported_versions`, or multi-server RFC 9728 documents.
 
-Alternatively, if discovery should run inside all application middleware, use the FastAPI router **instead of** the installer. Include it without a prefix, before any catch-all or static mount. `TrustedHostMiddleware` can reject uppercase hostnames before routing; allow the intended spellings there or use the installer for case-insensitive matching:
+## Advertising APIs and OAuth
+
+```python
+from fastapi_poppy import API, OAuth, Organization, PoppyConfig, ScopeHint, Web
+
+config = PoppyConfig(
+    organization=Organization(
+        name="Shop",
+        domain="example.com",
+        logo_uri="https://example.com/logo.png",
+    ),
+    web=Web(browser_session_endpoint="https://example.com/poppy/browser-session"),
+    apis=(
+        API(
+            type="openapi",
+            url="https://example.com/openapi.json",
+            description="Orders and returns",
+        ),
+        API(
+            type="mcp",
+            url="https://api.example.com/mcp",
+            description="Product search",
+        ),
+    ),
+    oauth=OAuth(
+        issuer="https://auth.example.com",
+        scopes_supported=("catalog:search", "poppy:browser-sign-in"),
+        scopes={
+            "catalog:search": "Search products via MCP",
+            "poppy:browser-sign-in": "Browse signed in with the permissions you approve",
+        },
+        scope_hints={
+            "catalog:search": ScopeHint(changes="none", personal_data=False),
+        },
+    ),
+)
+```
+
+With `oauth` configured, the two endpoints emit:
+
+```jsonc
+// GET /.well-known/oauth-protected-resource -> 200
+{
+  "resource": "https://example.com",
+  "authorization_servers": ["https://auth.example.com"],
+  "scopes_supported": ["catalog:search", "poppy:browser-sign-in"]
+}
+
+// GET /.well-known/poppy.json -> 200
+{
+  "protocol_version": "1.0",
+  "organization": {
+    "name": "Shop",
+    "domain": "example.com",
+    "logo_uri": "https://example.com/logo.png"
+  },
+  "web": {
+    "browser_session_endpoint": "https://example.com/poppy/browser-session"
+  },
+  // ...apis, plus:
+  "auth": {
+    "issuer": "https://auth.example.com",
+    "scopes": {
+      "catalog:search": "Search products via MCP",
+      "poppy:browser-sign-in": "Browse signed in with the permissions you approve"
+    },
+    "scope_hints": {
+      "catalog:search": { "changes": "none", "personal_data": false }
+    }
+  }
+}
+```
+
+`scopes_supported` lists the OAuth scope tokens published in RFC 9728 metadata (leave it `None` or empty if agents should read supported scopes from your OAuth issuer's own server metadata), whereas `scopes` and `scope_hints` add human-readable descriptions and side-effect hints to `poppy.json`.
+
+Setting `OAuth(..., disabled=True)` keeps `200` issuer discovery active on both routes and adds `"disabled": true` under `auth` in `poppy.json`, which is useful when pausing agent sign-in without breaking RFC 9728 metadata for other clients.
+
+Keep `Web.browser_session_endpoint` free of a trailing slash: `PoppyConfig` rejects query strings and fragments at construction, and agents construct the authorization URL by appending `/authorize` directly to the base string.
+
+## Middleware ordering and `APIRouter`
+
+`install_poppy(app, config)` works on both `FastAPI` and `Starlette` instances. It registers `PoppyMiddleware`, which intercepts `GET` and `HEAD` on the managed `.well-known` paths ahead of URL routing (so it still takes precedence over a catch-all `StaticFiles(html=True)` mounted at `"/"`) and adds nothing to your OpenAPI schema. If you are wrapping a raw ASGI callable directly, instantiate `asgi_app = PoppyMiddleware(app, config=config)`.
+
+Because Starlette executes middleware in last-added-runs-first order:
+
+- Call `install_poppy` after `TrustedHostMiddleware` or blanket auth/locale middleware if discovery should return its own JSON `404` instead of their `400` or redirect.
+- Add `CORSMiddleware` or security-header middleware after `install_poppy` if those headers should wrap discovery responses too.
+
+If you want discovery to run inside FastAPI's router and middleware stack instead, mount `poppy_router(config)` at the root before any catch-all mount, in place of `install_poppy`:
 
 ```python
 from fastapi_poppy import poppy_router
@@ -86,49 +193,30 @@ from fastapi_poppy import poppy_router
 app.include_router(poppy_router(config))
 ```
 
-The router follows FastAPI routing rules, including possible 307 trailing-slash redirects and 405 method responses. Middleware intercepts only exact GET and HEAD paths.
+`poppy_router` uses standard FastAPI routing, including `405` on other HTTP methods and `307` trailing-slash redirects.
 
-## APIs and OAuth
+## Multi-host deployments and environment overrides
 
-Advertise only services you already provide. Replace the quickstart's `config` definition before installing:
+When one deployment serves multiple domains, list all of them in `hosts=("shop.example.com", "shop.example.co.uk")`. Each response sets `organization.domain` and the OAuth `resource` to whichever host matched. Make sure your reverse proxy preserves the original `Host` header; `X-Forwarded-Host` is ignored.
 
-```python
-from fastapi_poppy import API, OAuth, ScopeHint, Web
+You can also override `hosts` and `enabled` via environment variables:
 
-config = PoppyConfig(
-    organization=Organization(name="Shop", domain="example.com"),
-    web=Web(browser_session_endpoint="https://example.com/poppy/browser-session"),
-    apis=(
-        API(
-            type="openapi", url="https://example.com/openapi.json", description="Orders"
-        ),
-        API(
-            type="mcp", url="https://api.example.com/mcp", description="Product search"
-        ),
-    ),
-    oauth=OAuth(
-        issuer="https://auth.example.com",
-        scopes_supported=("orders:read", "poppy:browser-sign-in"),
-        scopes={
-            "orders:read": "View your orders and returns",
-            "poppy:browser-sign-in": "Browse signed in with the other access you approve",
-        },
-        scope_hints={"orders:read": ScopeHint(changes="none", personal_data=True)},
-    ),
-)
+```sh
+export POPPY_HOSTS='["shop.example.com","shop.example.co.uk"]'
+
+# or disable discovery on a staging deployment:
+export POPPY_ENABLED=false
 ```
 
-- APIs must accept `Poppy-Session`. Use an API URL without a fragment. `Web(disabled=True)` requires at least one API and no browser join endpoint. `unscoped=True` requires a join endpoint and signals full account access. Use a join URL without a trailing slash: agents append `/authorize`.
-- Browser join with sign-in requires the issuer to support `poppy:browser-sign-in`. Advertise it here or in issuer metadata. For unscoped access, explicitly describe full account access. `scopes` and `scope_hints` appear under `auth` in discovery, not in RFC 9728 metadata. Empty `scopes_supported` is omitted.
-- `oauth` adds `auth.issuer` to discovery and publishes [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) metadata with `resource` exactly `https://<host>`, `authorization_servers` containing the issuer and optional `scopes_supported`. The issuer must separately list each origin without a trailing slash in its `protected_resources`. Use `OAuth(..., disabled=True)` to retain issuer identity without offering sign-in.
-- `manage_oauth_route=False` leaves that entire route, including security and cache policy, to your app. Ensure your metadata lists the same issuer. Never put secrets in discovery.
+`POPPY_HOSTS` expects a JSON array of hostnames, and `POPPY_ENABLED` accepts `true` or `false` (case-insensitive). Malformed values log a startup warning and disable discovery so all requests return `404` JSON.
 
-This package covers web, APIs and a single issuer at the origin root. It doesn't generate `agent`, `tasks`, `extensions`, `supported_versions`, path-specific MCP metadata or additional OAuth fields such as `resource_name` and `bearer_methods_supported`. Serve custom metadata yourself for multiple authorization servers.
+### Subpaths and CDN caching
 
-## Troubleshooting
+Agents always fetch `/.well-known/...` at the public origin root. When running behind a proxy prefix or Uvicorn `--root-path`, forward root `/.well-known/poppy.json` and `/.well-known/oauth-protected-resource` internally to the app rather than redirecting.
 
-- **404 on discovery:** Check the actual `Host` and port, enabled flag and JSON syntax of `POPPY_HOSTS`. `localhost` isn't a dotted host; use `127.0.0.1:8000` if explicitly allowing local traffic.
-- **404 only on OAuth:** Expected without an issuer. If you opted out, check your existing route. A 200 HTML fallback is not valid metadata.
-- **429:** Inspect proxy, WAF and rate-limit middleware for both paths. A 429 doesn't establish that the site lacks an issuer.
+`200` responses include `Vary: Host` and default to `Cache-Control: public, max-age=3600`. Key any shared CDN cache by `Host` (including port) plus path, and purge cached responses when changing domains or disabling discovery.
 
-[MIT License](https://github.com/switchfrog/fastapi-poppy/blob/main/LICENSE)
+## Links
+
+- [Poppy Company validator](https://personalagentprotocol.org/kit/company)
+- [MIT License](https://github.com/switchfrog/fastapi-poppy/blob/main/LICENSE)
