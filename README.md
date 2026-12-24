@@ -51,41 +51,50 @@ curl -H 'Host: example.com' http://127.0.0.1:8000/.well-known/poppy.json
 
 If you want to open the endpoint directly in a browser during local dev, run `POPPY_HOSTS='["127.0.0.1:8000"]' uvicorn main:app --host 127.0.0.1 --port 8000`. Poppy requires a dotted domain or IPv4 address, so `localhost` is rejected.
 
+To exercise host isolation, `HEAD` parity, and `404` headers against your running Uvicorn server (Node.js 22.18+), run [`poppy-conformance`](https://github.com/switchfrog/poppy-conformance):
+
+```sh
+npx poppy-conformance --url http://127.0.0.1:8000 --host example.com
+```
+
 ## Configuration
 
 `PoppyConfig` and its nested types are frozen, strict Pydantic v2 models validated at construction. Use tuples for sequence fields in typed Python code, or load plain `dict`/`list` settings with `PoppyConfig.model_validate(raw_dict)`:
 
 ```python
+# Model signatures exported by fastapi_poppy (strict, frozen Pydantic v2):
 from typing import Literal
+from pydantic import BaseModel
 
-class Organization:
+class Organization(BaseModel):
     name: str
     domain: str                      # e.g. "example.com" or "shop.example.com:8443" (omit :443)
     logo_uri: str | None = None      # https:// URL
 
-class Web:
+class Web(BaseModel):
     disabled: bool = False           # API-only; requires at least one entry in apis
     unscoped: bool = False           # browser sign-in grants full account access
     browser_session_endpoint: str | None = None  # https:// base URL without trailing slash, query, or fragment
 
-class API:
+class API(BaseModel):
     type: Literal["openapi", "mcp"]
     url: str                         # https:// URL
     description: str
 
-class ScopeHint:
+class ScopeHint(BaseModel):
     changes: Literal["none", "reversible", "irreversible"]
     personal_data: bool
 
-class OAuth:
+class OAuth(BaseModel):
     issuer: str                      # https:// issuer identifier without query or fragment
     disabled: bool = False
     scopes_supported: tuple[str, ...] | None = None  # emitted in /.well-known/oauth-protected-resource
     scopes: dict[str, str] | None = None             # emitted under auth.scopes in /.well-known/poppy.json
     scope_hints: dict[str, ScopeHint] | None = None  # emitted under auth.scope_hints in /.well-known/poppy.json
 
-class PoppyConfig:
+class PoppyConfig(BaseModel):
     organization: Organization
+    protocol_version: Literal["1.0"] = "1.0"
     hosts: tuple[str, ...] | None = None        # defaults to (organization.domain,); () denies all hosts
     enabled: bool = True                        # False returns non-cacheable JSON 404s
     manage_oauth_route: bool = True             # False leaves /.well-known/oauth-protected-resource to your app
@@ -100,7 +109,11 @@ class PoppyConfig:
 ## Advertising APIs and OAuth
 
 ```python
-from fastapi_poppy import API, OAuth, Organization, PoppyConfig, ScopeHint, Web
+# main.py
+from fastapi import FastAPI
+from fastapi_poppy import API, OAuth, Organization, PoppyConfig, ScopeHint, Web, install_poppy
+
+app = FastAPI()
 
 config = PoppyConfig(
     organization=Organization(
@@ -133,6 +146,7 @@ config = PoppyConfig(
         },
     ),
 )
+install_poppy(app, config)
 ```
 
 With `oauth` configured, the two endpoints emit:
@@ -188,8 +202,14 @@ Because Starlette executes middleware in last-added-runs-first order:
 If you want discovery to run inside FastAPI's router and middleware stack instead, mount `poppy_router(config)` at the root before any catch-all mount, in place of `install_poppy`:
 
 ```python
-from fastapi_poppy import poppy_router
+# main.py
+from fastapi import FastAPI
+from fastapi_poppy import Organization, PoppyConfig, poppy_router
 
+app = FastAPI()
+config = PoppyConfig(
+    organization=Organization(name="Shop", domain="example.com"),
+)
 app.include_router(poppy_router(config))
 ```
 
@@ -218,5 +238,6 @@ Agents always fetch `/.well-known/...` at the public origin root. When running b
 
 ## Links
 
+- [`poppy-conformance`](https://github.com/switchfrog/poppy-conformance) — HTTP conformance runner and GitHub Action
 - [Poppy Company validator](https://personalagentprotocol.org/kit/company)
 - [MIT License](https://github.com/switchfrog/fastapi-poppy/blob/main/LICENSE)

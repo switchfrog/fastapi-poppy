@@ -1,0 +1,6 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "fastapi-poppy",
+  "description": "Serve Personal Agent Protocol (Poppy 1.0) discovery and RFC 9728 OAuth protected resource metadata with FastAPI and Starlette.",
+  "excludeFolders": [".github", "dist", "python_tests"]
+}
